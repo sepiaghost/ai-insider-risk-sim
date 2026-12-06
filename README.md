@@ -59,3 +59,7 @@ The browser version uses a different random number generator, so its totals diff
 - Anthropic, "Agentic misalignment: How LLMs could be insider threats" (June 2025): https://www.anthropic.com/news/agentic-misalignment
 - Lee et al., "Vulnerability of large language models to prompt injection when providing medical advice," JAMA Network Open (Dec. 2025): https://pmc.ncbi.nlm.nih.gov/articles/PMC12717619/
 - IBM, Cost of a Data Breach 2025 press release: https://newsroom.ibm.com/2025-07-30-ibm-report-13-of-organizations-reported-breaches-of-ai-models-or-applications,-97-of-which-reported-lacking-proper-ai-access-controls
+
+## License
+
+MIT. See [LICENSE](LICENSE).
