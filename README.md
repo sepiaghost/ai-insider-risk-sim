@@ -1,6 +1,6 @@
 # AI Agent Insider Risk Simulation
 
-A what-if Monte Carlo simulation of a fictional hospital that runs 12 clinical AI agents, built for Section 6 of the paper **"The AI Insider: Rethinking Insider Threat for Autonomous Agents."** It compares how much simulated yearly loss each control removes: prompt rules, least privilege, approval gates, lifecycle and goal hygiene, and agent monitoring.
+A what-if Monte Carlo simulation of a fictional hospital that runs 12 clinical AI agents, built for Section 6 of the paper **"The AI Insider: Rethinking Insider Threat for Autonomous Agents"** ([read it on alphaXiv](https://www.alphaxiv.org/abs/2612.ai-insider-autonomous-agent-threats) or [on the blog](https://sepiaghost.github.io/ai-insider-threat.html)). It compares how much simulated yearly loss each control removes: prompt rules, least privilege, approval gates, lifecycle and goal hygiene, and agent monitoring.
 
 **Try it in the browser:** open `index.html` (or the GitHub Pages link for this repo). Move the sliders and the chart updates.
 
