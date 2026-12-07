@@ -82,14 +82,15 @@ SCENARIOS = [
 ]
 
 
-def simulate(s: Scenario, w: World, years: int, seed: int) -> dict:
-    rng = np.random.default_rng(seed)
+def _cohort(s: Scenario, w: World, share: float, years: int, rng) -> dict:
+    """Simulate the part of the fleet (a `share` of the agents) that runs under scenario `s`."""
+    n_agents = w.n_agents * share
 
-    n_triggers = rng.poisson(w.n_agents * w.trigger_rate * s.lifecycle_visible, years)
+    n_triggers = rng.poisson(n_agents * w.trigger_rate * s.lifecycle_visible, years)
     p_motive = min(1.0, w.base_p_harm * s.goal_pressure * s.prompt_factor)
     motive_actions = rng.binomial(n_triggers, p_motive)
 
-    n_attempts = rng.poisson(w.n_agents * w.inj_attempts, years)
+    n_attempts = rng.poisson(n_agents * w.inj_attempts, years)
     hijack_actions = rng.binomial(n_attempts, min(1.0, w.inj_success))
 
     total_actions = motive_actions + hijack_actions
@@ -99,8 +100,8 @@ def simulate(s: Scenario, w: World, years: int, seed: int) -> dict:
     n_inc = int(succeeded.sum())
 
     year_idx = np.repeat(np.arange(years), succeeded)
-    share = rng.beta(w.exposure_a, w.exposure_b, n_inc)
-    records = np.maximum(1, np.round(s.scope_fraction * w.total_patients * share)).astype(np.int64)
+    share_exposed = rng.beta(w.exposure_a, w.exposure_b, n_inc)
+    records = np.maximum(1, np.round(s.scope_fraction * w.total_patients * share_exposed)).astype(np.int64)
 
     sigma = w.ttd_sigma
     mu = np.log(s.ttd_mean_days) - sigma**2 / 2.0
@@ -111,12 +112,35 @@ def simulate(s: Scenario, w: World, years: int, seed: int) -> dict:
     )
     cost = (w.fixed_cost + w.cost_per_record * records) * dwell_mult
 
-    annual_cost = np.bincount(year_idx, weights=cost, minlength=years)
-    annual_records = np.bincount(year_idx, weights=records, minlength=years)
-    reportable = np.bincount(
-        year_idx, weights=(records >= w.reportable_threshold).astype(float), minlength=years
-    )
-    incidents = succeeded
+    return {
+        "incidents": succeeded,
+        "blocked": blocked,
+        "ttd": ttd,
+        "annual_cost": np.bincount(year_idx, weights=cost, minlength=years),
+        "annual_records": np.bincount(year_idx, weights=records, minlength=years),
+        "reportable": np.bincount(
+            year_idx, weights=(records >= w.reportable_threshold).astype(float), minlength=years
+        ),
+    }
+
+
+def simulate(s: Scenario, w: World, years: int, seed: int, coverage: float = 1.0) -> dict:
+    """`coverage` is the share of agents that sit behind the scenario's least-privilege scope and
+    approval gate. The rest keep the baseline's broad access and have no gate. Prompt rules,
+    lifecycle/goal hygiene and monitoring are treated as organisation-wide. At coverage=1.0 this is
+    the model used in the paper (identical random draws)."""
+    rng = np.random.default_rng(seed)
+    cohorts = [_cohort(s, w, coverage, years, rng)] if coverage > 0 else []
+    if coverage < 1.0:
+        uncovered = replace(s, scope_fraction=BASELINE.scope_fraction, approval_gate=0.0)
+        cohorts.append(_cohort(uncovered, w, 1.0 - coverage, years, rng))
+
+    incidents = sum(c["incidents"] for c in cohorts)
+    blocked = sum(c["blocked"] for c in cohorts)
+    annual_cost = sum(c["annual_cost"] for c in cohorts)
+    annual_records = sum(c["annual_records"] for c in cohorts)
+    reportable = sum(c["reportable"] for c in cohorts)
+    ttd = np.concatenate([c["ttd"] for c in cohorts])
 
     return {
         "scenario": s.name,
@@ -125,14 +149,14 @@ def simulate(s: Scenario, w: World, years: int, seed: int) -> dict:
         "incidents_per_year": float(incidents.mean()),
         "near_misses_per_year": float(blocked.mean()),
         "records_per_year": float(annual_records.mean()),
-        "mean_ttd_days": float(ttd.mean()) if n_inc else float("nan"),
+        "mean_ttd_days": float(ttd.mean()) if len(ttd) else float("nan"),
         "mean_annual_cost": float(annual_cost.mean()),
         "p95_annual_cost": float(np.percentile(annual_cost, 95)),
     }
 
 
-def run_all(w: World, years: int, seed: int) -> list[dict]:
-    return [simulate(s, w, years, seed) for s in SCENARIOS]
+def run_all(w: World, years: int, seed: int, coverage: float = 1.0) -> list[dict]:
+    return [simulate(s, w, years, seed, coverage) for s in SCENARIOS]
 
 
 def money(x: float) -> str:
@@ -204,6 +228,27 @@ def sensitivity(w: World, years: int, seed: int, out_dir: str) -> None:
     write_csv(os.path.join(out_dir, "sensitivity.csv"), rows)
 
 
+def coverage_sweep(w: World, years: int, seed: int, out_dir: str) -> None:
+    """How the architecture result degrades when only part of the fleet is behind the controls."""
+    a, b, c, d, e, f = SCENARIOS
+    grid = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0]
+    base = simulate(a, w, years, seed)["mean_annual_cost"]
+    prompt = simulate(b, w, years, seed)["mean_annual_cost"]
+    rows = []
+    print(f"{'coverage':>9} {'D cost':>9} {'D cut':>7} {'F cost':>9} {'F cut':>7}  D beats prompt rules?")
+    for cov in grid:
+        cd = simulate(d, w, years, seed, cov)["mean_annual_cost"]
+        cf = simulate(f, w, years, seed, cov)["mean_annual_cost"]
+        beats = cd < prompt
+        print(f"{cov:9.0%} {money(cd):>9} {1 - cd / base:7.0%} {money(cf):>9} {1 - cf / base:7.0%}  "
+              f"{'yes' if beats else 'NO'}")
+        rows.append({"coverage": cov, "cost_D_approval_gates": cd, "cut_D_vs_baseline": 1 - cd / base,
+                     "cost_F_full": cf, "cut_F_vs_baseline": 1 - cf / base,
+                     "architecture_beats_prompt_rules": beats})
+    print(f"\nBaseline {money(base)}; prompt rules only {money(prompt)} ({1 - prompt / base:.0%} cut).")
+    write_csv(os.path.join(out_dir, "coverage_sweep.csv"), rows)
+
+
 def plot(rows: list[dict], path: str) -> None:
     import matplotlib
     matplotlib.use("Agg")
@@ -242,6 +287,10 @@ def main() -> None:
     ap.add_argument("--years", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", default="sim_output")
+    ap.add_argument("--coverage", type=float, default=1.0,
+                    help="share of agents behind least privilege and approval gates (0 to 1, default 1)")
+    ap.add_argument("--coverage-sweep", action="store_true",
+                    help="show how the result changes as coverage drops from 100%% to 0%%")
     ap.add_argument("--sensitivity", action="store_true")
     ap.add_argument("--plot", action="store_true")
     args = ap.parse_args()
@@ -249,12 +298,19 @@ def main() -> None:
     w = World()
     print("AI AGENT INSIDER RISK SIMULATION - fictional hospital, "
           f"{w.n_agents} agents, {w.total_patients:,} patients, {args.years:,} simulated years\n")
-    rows = run_all(w, args.years, args.seed)
+    if not 0.0 <= args.coverage <= 1.0:
+        ap.error("--coverage must be between 0 and 1")
+    if args.coverage < 1.0:
+        print(f"Coverage: {args.coverage:.0%} of agents are behind least privilege and approval gates.\n")
+    rows = run_all(w, args.years, args.seed, args.coverage)
     print_table(rows)
     write_csv(os.path.join(args.out, "results.csv"), rows)
     if args.sensitivity:
         print("\nSENSITIVITY: mean annual cost across assumption grid\n")
         sensitivity(w, args.years, args.seed, args.out)
+    if args.coverage_sweep:
+        print("\nCOVERAGE SWEEP: share of agents behind least privilege and approval gates\n")
+        coverage_sweep(w, args.years, args.seed, args.out)
     if args.plot:
         plot(rows, os.path.join(args.out, "comparison.png"))
     print("\nReminder: all parameters are invented. Read the ranking and the sensitivity, not the absolute dollars.")

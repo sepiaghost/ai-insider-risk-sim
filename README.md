@@ -26,6 +26,7 @@ Every hospital number is invented. Nobody knows the real-world rate of AI agent 
 | Records exposed per harmful action | about 9% of reachable records | Assumption |
 | Access scope | 60% broad, 5% least privilege | Assumption |
 | Approval gate | blocks 70% | Assumption |
+| Coverage | 100% of agents behind least privilege and gates (paper); adjustable | Assumption |
 | Prompt rules | multiply motive risk by 0.37 / 0.96 | From Anthropic's blackmail test |
 | Cost | $250,000 fixed + $165 per record | Fixed assumed; per-record from IBM (all industries) |
 | Detection time | 279 days; 30 with monitoring | 279 from IBM 2025 healthcare; 30 assumed |
@@ -37,7 +38,7 @@ pip install -r requirements.txt
 python3 ai_insider_risk_sim.py --sensitivity --plot --out results
 ```
 
-Options: `--years 20000` (simulated hospital-years per scenario), `--seed 7`, `--out DIR`, `--sensitivity` (3x3 grid over harm probability and injection success, plus a weak-architecture stress test), `--plot` (writes the chart).
+Options: `--coverage 0.9` (share of agents behind least privilege and gates; default 1, as in the paper), `--coverage-sweep` (writes `coverage_sweep.csv`), `--years 20000` (simulated hospital-years per scenario), `--seed 7`, `--out DIR`, `--sensitivity` (3x3 grid over harm probability and injection success, plus a weak-architecture stress test), `--plot` (writes the chart).
 
 ## Results at the defaults (seed 7, 20,000 years per scenario)
 
@@ -51,6 +52,21 @@ Options: `--years 20000` (simulated hospital-years per scenario), `--seed 7`, `-
 | F. + Agent monitoring | 17% | 12% | 350 | $0.08M |
 
 Across the sensitivity grid, architecture controls beat prompt rules in 9 of 9 cells, and so does a deliberately weak architecture (30% access, gate blocks 30%). The extra saving from lifecycle and goal hygiene over approval gates ranges from 2% to 92%, so its value depends on how often an agent acts harmfully after a trigger, a probability nobody has measured in real deployments.
+
+## Coverage: what if only some agents are behind the controls?
+
+The paper's scenarios assume every agent is scoped and every irreversible action needs approval. A reader on LinkedIn pointed out that this is a best case, so the model now has a coverage parameter. Agents outside the controls keep broad access and have no gate. Prompt rules, lifecycle hygiene and monitoring stay organisation-wide.
+
+| Agents behind least privilege and gates | Mean annual loss (D) | Cut vs baseline (D) | Cut vs baseline (F, full stack) |
+|---|---|---|---|
+| 100% | $0.16M | 96% | 98% |
+| 90% | $0.52M | 86% | 93% |
+| 75% | $1.04M | 72% | 86% |
+| 50% | $1.87M | 49% | 76% |
+| 25% | $2.83M | 23% | 64% |
+| 0% | $3.69M | 0% | 53% |
+
+At 90% coverage the gates cut simulated loss by about 86%, not 96%, because the 10% of agents left outside carry roughly 70% of the remaining loss. Approval gates stop beating prompt rules (22% cut) only when coverage falls to about a quarter of the fleet. Same caveat as everything else here: the parameters are invented, so read the shape of the curve, not the dollars.
 
 The browser version uses a different random number generator, so its totals differ from these by a few percent. The ranking matches.
 

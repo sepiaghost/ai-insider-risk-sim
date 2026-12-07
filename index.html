@@ -97,6 +97,9 @@ tr.hl td:first-child{color:var(--accent);font-weight:600}
     <div class="ctl"><label for="gate">Approval gate blocks <output id="o-gate"></output></label>
       <input type="range" id="gate" min="0" max="95" step="5">
       <small>Share of harmful bulk actions a human approval step or data-loss control stops.</small></div>
+    <div class="ctl"><label for="cov">Agents behind least privilege and gates <output id="o-cov"></output></label>
+      <input type="range" id="cov" min="0" max="100" step="5">
+      <small>Coverage. The paper's scenarios assume 100%. Agents outside the controls keep broad access and no approval gate. Thanks to a LinkedIn reader for pointing out this gap.</small></div>
     <div class="ctl"><label for="prompt">Prompt rules cut motive-pathway risk to <output id="o-prompt"></output></label>
       <input type="range" id="prompt" min="10" max="100" step="1">
       <small>Paper value: 0.37 / 0.96 = 38.5% of the original rate (Anthropic's blackmail test).</small></div>
@@ -118,12 +121,16 @@ tr.hl td:first-child{color:var(--accent);font-weight:600}
     <div class="verdict" id="verdict"></div>
     <div class="chartbox"><svg id="chart" role="img" aria-label="Bar chart of mean annual simulated loss for each control scenario"></svg></div>
     <div class="tablebox"><table id="tbl"></table></div>
+    <h2 style="margin-top:24px">If only some agents are behind the controls</h2>
+    <p class="status" style="margin:0 0 8px">Same assumptions, but coverage varies. Loss cut is measured against the baseline with no controls.</p>
+    <div class="tablebox"><table id="cvg"></table></div>
   </section>
 </div>
 
 <div class="notes">
   <p><strong>How to read this.</strong> Every hospital number is invented. The useful output is the ranking of the controls and how it changes with the assumptions, not the dollar totals. Prompt rules act only on the motive pathway, while access limits and approval gates act on both pathways, so some of the result is built into the model.</p>
   <p><strong>Two pathways.</strong> The motive pathway starts from lifecycle events an agent can see and from strongly worded goals. The hijack pathway starts from prompt injection through inbound documents. An approval gate can block a harmful action. One that gets through exposes a share of the records the agent can reach, stays undetected for a random time, and costs $250,000 plus $165 per record, adjusted for detection time.</p>
+  <p><strong>Coverage.</strong> The paper's controls assume every agent is scoped and every irreversible action needs approval. The coverage slider relaxes that: agents outside the controls keep broad access and have no gate, while prompt rules, lifecycle hygiene and monitoring stay organisation-wide. The cut shrinks roughly in step with coverage, so the few agents left outside the controls end up carrying most of the remaining loss.</p>
   <p><strong>Small differences from the paper.</strong> This page uses a different random number generator than the paper's Python script, so totals shift by a few percent. The ranking should match.</p>
 </div>
 </div>
@@ -131,7 +138,7 @@ tr.hl td:first-child{color:var(--accent);font-weight:600}
 <script>
 (function(){
 "use strict";
-var PAPER={pharm:0.005,inj:5,trig:3,att:1,broad:60,lp:5,gate:70,prompt:38.5,ttd:279,ttdm:30,years:5000};
+var PAPER={pharm:0.005,inj:5,trig:3,att:1,broad:60,lp:5,gate:70,cov:100,prompt:38.5,ttd:279,ttdm:30,years:5000};
 var FIXED={agents:12,patients:400000,expA:0.6,expB:6,fixed:250000,perRec:165,sigma:0.8,ref:279,floor:0.7,cap:2.5,reportable:500};
 
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
@@ -190,24 +197,33 @@ function simulate(s,P,years,seed){
   var r=makeRng(seed),F=FIXED;
   var pMotive=Math.min(1,P.pharm*s.goal*s.prompt);
   var mu=Math.log(s.ttd)-F.sigma*F.sigma/2;
-  var costSum=0,recSum=0,anyN=0,repN=0,incSum=0,costs=new Float64Array(years);
+  var cov=Math.max(0,Math.min(1,(P.cov===undefined?100:P.cov)/100));
+  /* Coverage: the share of agents behind the scenario's scope and approval gate. The rest keep broad access and have no gate. At 100% this is the paper's model. */
+  var cohorts=[];
+  if(cov>0)cohorts.push({share:cov,scope:s.scope,gate:s.gate});
+  if(cov<1)cohorts.push({share:1-cov,scope:P.broad/100,gate:0});
+  var costSum=0,recSum=0,anyN=0,repN=0,incSum=0;
   for(var y=0;y<years;y++){
-    var trig=r.pois(F.agents*P.trig*s.life);
-    var motive=r.binom(trig,pMotive);
-    var att=r.pois(F.agents*P.att);
-    var hij=r.binom(att,Math.min(1,P.inj/100));
-    var total=motive+hij;
-    var blocked=r.binom(total,s.gate);
-    var ok=total-blocked,yc=0,yr=0,rep=false;
-    for(var i=0;i<ok;i++){
-      var share=r.beta(F.expA,F.expB);
-      var rec=Math.max(1,Math.round(s.scope*F.patients*share));
-      var ttd=r.lognorm(mu,F.sigma);
-      var dw=Math.min(F.floor+(1-F.floor)*ttd/F.ref,F.cap);
-      yc+=(F.fixed+F.perRec*rec)*dw;yr+=rec;if(rec>=F.reportable)rep=true;
+    var yc=0,yr=0,rep=false,okAll=0;
+    for(var c=0;c<cohorts.length;c++){
+      var co=cohorts[c],n=F.agents*co.share;
+      var trig=r.pois(n*P.trig*s.life);
+      var motive=r.binom(trig,pMotive);
+      var att=r.pois(n*P.att);
+      var hij=r.binom(att,Math.min(1,P.inj/100));
+      var total=motive+hij;
+      var blocked=r.binom(total,co.gate);
+      var ok=total-blocked;okAll+=ok;
+      for(var i=0;i<ok;i++){
+        var share=r.beta(F.expA,F.expB);
+        var rec=Math.max(1,Math.round(co.scope*F.patients*share));
+        var ttd=r.lognorm(mu,F.sigma);
+        var dw=Math.min(F.floor+(1-F.floor)*ttd/F.ref,F.cap);
+        yc+=(F.fixed+F.perRec*rec)*dw;yr+=rec;if(rec>=F.reportable)rep=true;
+      }
     }
-    costs[y]=yc;costSum+=yc;recSum+=yr;incSum+=ok;
-    if(ok>0)anyN++;if(rep)repN++;
+    costSum+=yc;recSum+=yr;incSum+=okAll;
+    if(okAll>0)anyN++;if(rep)repN++;
   }
   return {name:s.name,loss:costSum/years,pAny:anyN/years,pRep:repN/years,rec:recSum/years,inc:incSum/years};
 }
@@ -227,13 +243,13 @@ function readP(){
     pharm:0.0005*Math.pow(100,v/100),
     inj:+$("inj").value,trig:+$("trig").value,att:+$("att").value,
     broad:+$("broad").value,lp:+$("lp").value,gate:+$("gate").value,
-    prompt:+$("prompt").value,ttd:+$("ttd").value,ttdm:+$("ttdm").value,
+    cov:+$("cov").value,prompt:+$("prompt").value,ttd:+$("ttd").value,ttdm:+$("ttdm").value,
     years:+$("years").value
   };
 }
 function setP(p){
   $("pharm").value=Math.round(100*Math.log(p.pharm/0.0005)/Math.log(100));
-  ["inj","trig","att","broad","lp","gate","prompt","ttd","ttdm"].forEach(function(k){$(k).value=p[k];});
+  ["inj","trig","att","broad","lp","gate","cov","prompt","ttd","ttdm"].forEach(function(k){$(k).value=p[k];});
   $("years").value=p.years;
 }
 function labels(P){
@@ -244,6 +260,7 @@ function labels(P){
   $("o-broad").textContent=P.broad+"%";
   $("o-lp").textContent=P.lp+"%";
   $("o-gate").textContent=P.gate+"%";
+  $("o-cov").textContent=P.cov+"%";
   $("o-prompt").textContent=P.prompt+"%";
   $("o-ttd").textContent=P.ttd+" days";
   $("o-ttdm").textContent=P.ttdm+" days";
@@ -261,9 +278,11 @@ function render(){
   var v=$("verdict");v.className="verdict"+(beats?"":" bad");
   v.innerHTML="<strong>Prompt rules cut simulated loss "+pct(red(B))+". Least privilege cuts "+pct(red(C))+". Adding approval gates cuts "+pct(red(D))+".</strong>"+
     "<span>"+(beats?"Architecture controls beat prompt rules under these assumptions. ":"Under these assumptions approval gates do not beat prompt rules. ")+
-    "Lifecycle and goal hygiene saves a further "+pct(hyg)+" over gates, and monitoring brings total reduction to "+pct(red(F))+".</span>";
+    "Lifecycle and goal hygiene saves a further "+pct(hyg)+" over gates, and monitoring brings total reduction to "+pct(red(F))+"."+
+    (P.cov<100?" Only "+P.cov+"% of agents are behind the least-privilege and gate controls here; the paper assumes 100%.":"")+"</span>";
   drawChart(res);
   drawTable(res);
+  drawCoverage(P);
   $("status").textContent=res.length+" scenarios · "+P.years.toLocaleString()+" years each · seed "+seed+" · "+ms+" ms";
 }
 
@@ -291,6 +310,18 @@ function drawTable(res){
     h+='<tr'+(r.name.charAt(0)==="B"?' class="hl"':'')+'><td>'+r.name+'</td><td>'+pct(r.pAny)+'</td><td>'+pct(r.pRep)+'</td><td>'+Math.round(r.rec).toLocaleString()+'</td><td>'+money(r.loss)+'</td><td>'+d+'</td></tr>';
   });
   $("tbl").innerHTML=h+'</tbody>';
+}
+
+function drawCoverage(P){
+  var yrs=Math.min(P.years,5000),sc=scenarios(P,false),Bs=sc[1],Ds=sc[3],Fs=sc[5];
+  var A=simulate(sc[0],P,yrs,seed).loss,Bl=simulate(Bs,P,yrs,seed).loss;
+  var h='<thead><tr><th>Agents behind controls</th><th>Gates: mean loss</th><th>Gates: cut</th><th>Full stack: cut</th><th>Beats prompt rules?</th></tr></thead><tbody>';
+  [100,90,75,50,25,0].forEach(function(c){
+    var Q=Object.assign({},P,{cov:c});
+    var d=simulate(Ds,Q,yrs,seed).loss,f=simulate(Fs,Q,yrs,seed).loss;
+    h+='<tr><td>'+c+'%</td><td>'+money(d)+'</td><td>'+(A>0?pct(1-d/A):"")+'</td><td>'+(A>0?pct(1-f/A):"")+'</td><td>'+(d<Bl?"yes":"no")+'</td></tr>';
+  });
+  $("cvg").innerHTML=h+'</tbody>';
 }
 
 var timer=null;
